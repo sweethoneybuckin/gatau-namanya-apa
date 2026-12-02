@@ -1,0 +1,323 @@
+@import "tailwindcss";
+
+:root {
+  --mw-island-bg: #000000;
+  --mw-surface-1: #141418;
+  --mw-surface-2: #1f1f26;
+  --mw-surface-hover: #2b2b35;
+  --mw-border: rgba(255, 255, 255, 0.12);
+  --mw-border-strong: rgba(255, 255, 255, 0.22);
+  --mw-text-primary: #ffffff;
+  --mw-text-secondary: #a8a8b3;
+  --mw-text-muted: #8e8e9b;
+  --mw-green: #30d158;
+  --mw-orange: #ff9f0a;
+  --mw-blue: #0066d6;
+  --mw-blue-hover: #0052ad;
+  --mw-blue-text: #5ac8fa;
+  --mw-red: #ff6961;
+  --mw-island-fg: #ffffff;
+  --mw-island-fg-muted: #a8a8b3;
+  --mw-island-active-bg: #ffffff;
+  --mw-island-active-fg: #000000;
+  --mw-island-chip-bg: rgba(255, 255, 255, 0.12);
+  --mw-island-chip-hover: rgba(255, 255, 255, 0.2);
+  --mw-island-track: rgba(255, 255, 255, 0.16);
+  --mw-island-green: #30d158;
+  --mw-island-yellow: #ffd60a;
+  --mw-island-red: #ff453a;
+  --mw-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--mw-font-sans);
+    color: var(--mw-text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    background: transparent;
+  }
+
+  /* R-39: Pointer cursor set once in base layer for all interactive controls */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  input[type="range"]:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  [role="switch"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  /* R-32: High-contrast visible focus indicator for keyboard users */
+  :focus-visible {
+    outline: 2px solid #5ac8fa;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom dark scrollbar for notes, lyrics, and lists */
+.mw-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.mw-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mw-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 9999px;
+}
+.mw-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+/* Scrollable container with completely hidden scrollbar */
+.mw-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.mw-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Dock themes */
+.dock-theme-frosted {
+  background: rgba(24, 26, 34, 0.68);
+  backdrop-filter: blur(28px) saturate(145%);
+  -webkit-backdrop-filter: blur(28px) saturate(145%);
+  border: none;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+}
+
+.dock-theme-liquid {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.1) 28%,
+    rgba(16, 20, 30, 0.18) 72%,
+    rgba(255, 255, 255, 0.22) 100%
+  );
+  backdrop-filter: blur(12px) saturate(185%) contrast(1.05);
+  -webkit-backdrop-filter: blur(12px) saturate(185%) contrast(1.05);
+  border: 1.5px solid rgba(255, 255, 255, 0.68);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.3),
+    inset 0 2px 3px rgba(255, 255, 255, 0.8),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.34),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.4),
+    inset -1.5px 0 2px rgba(255, 255, 255, 0.4);
+}
+
+.dock-theme-pitch {
+  background: #000000;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+/* Dock right-click context menu containers matching each Dock theme */
+.dock-context-pitch {
+  background: rgba(11, 11, 15, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+}
+
+.dock-context-frosted {
+  background: rgba(22, 24, 34, 0.92);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+}
+
+.dock-context-liquid {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 34, 48, 0.86) 0%,
+    rgba(18, 22, 34, 0.82) 55%,
+    rgba(24, 30, 44, 0.86) 100%
+  );
+  backdrop-filter: blur(18px) saturate(185%) contrast(1.05);
+  -webkit-backdrop-filter: blur(18px) saturate(185%) contrast(1.05);
+  border: 1.5px solid rgba(255, 255, 255, 0.58);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.48),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.68),
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.24);
+}
+
+/* Native Windows 11 hardware GPU DirectComposition blur sits right behind WebView2,
+   so disable redundant CSS backdrop-filter in native mode for locked 60-144fps performance. */
+.mw-native-surface {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.dock-theme-frosted.mw-native-surface {
+  background: rgba(20, 22, 30, 0.46);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+}
+
+.dock-theme-liquid.mw-native-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.06) 32%,
+    rgba(16, 20, 30, 0.14) 72%,
+    rgba(255, 255, 255, 0.2) 100%
+  );
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.dock-theme-pitch.mw-native-surface {
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.44);
+}
+
+.island-theme-frosted.mw-native-surface {
+  background: rgba(16, 18, 26, 0.54);
+}
+
+.island-theme-liquid.mw-native-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(255, 255, 255, 0.06) 32%,
+    rgba(255, 255, 255, 0.04) 72%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
+}
+
+.dock-context-frosted.mw-native-surface {
+  background: rgba(20, 22, 32, 0.72);
+}
+
+.dock-context-liquid.mw-native-surface {
+  background: linear-gradient(
+    180deg,
+    rgba(28, 34, 48, 0.68) 0%,
+    rgba(18, 22, 34, 0.64) 55%,
+    rgba(24, 30, 44, 0.68) 100%
+  );
+}
+
+/* Dynamic Island themes (matching Dock: Pitch Black, Frosted Glass, Liquid Glass) */
+.island-theme-pitch {
+  background: #000000;
+  border: none;
+  box-shadow: none;
+}
+
+.island-theme-frosted {
+  background: rgba(18, 20, 28, 0.74);
+  backdrop-filter: blur(28px) saturate(155%);
+  -webkit-backdrop-filter: blur(28px) saturate(155%);
+  border: none;
+  box-shadow: none;
+}
+
+.island-theme-liquid {
+  --mw-liquid-tile-bg: rgba(8, 10, 16, 0.56);
+  --mw-liquid-tile-hover: rgba(8, 10, 16, 0.72);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.08) 30%,
+    rgba(255, 255, 255, 0.05) 72%,
+    rgba(255, 255, 255, 0.2) 100%
+  );
+  backdrop-filter: blur(12px) saturate(185%) contrast(1.05) brightness(1.03);
+  -webkit-backdrop-filter: blur(12px) saturate(185%) contrast(1.05) brightness(1.03);
+  border: 1.5px solid rgba(255, 255, 255, 0.68);
+  box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.78),
+    inset 0 -2px 3px rgba(255, 255, 255, 0.34),
+    inset 1.5px 0 2px rgba(255, 255, 255, 0.38),
+    inset -1.5px 0 2px rgba(255, 255, 255, 0.38);
+}
+
+/* Adaptive dark ink strictly for Liquid Glass when the backdrop behind Dynamic Island is bright */
+.island-liquid-ink-dark {
+  --mw-liquid-tile-bg: rgba(10, 12, 18, 0.68);
+  --mw-liquid-tile-hover: rgba(10, 12, 18, 0.78);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.44) 0%,
+    rgba(255, 255, 255, 0.24) 36%,
+    rgba(255, 255, 255, 0.2) 72%,
+    rgba(255, 255, 255, 0.38) 100%
+  );
+  --mw-island-fg: #0b0d14;
+  --mw-island-fg-muted: #2e3442;
+  --mw-island-active-bg: #0b0d14;
+  --mw-island-active-fg: #ffffff;
+  --mw-island-chip-bg: rgba(11, 13, 20, 0.12);
+  --mw-island-chip-hover: rgba(11, 13, 20, 0.2);
+  --mw-island-track: rgba(11, 13, 20, 0.18);
+  --mw-island-green: #0b6b26;
+  --mw-island-yellow: #8a5a00;
+  --mw-island-red: #c42018;
+}
+
+/* Pure borderless dark translucent containers inside Liquid Glass Dynamic Island.
+   Avoids nested backdrop-filter & box-shadow so Chromium renders zero 1px edge seams. */
+.liquid-frosted-surface,
+.liquid-frosted-btn {
+  background: var(--mw-liquid-tile-bg, rgba(10, 12, 18, 0.68));
+  border: none;
+  box-shadow: none;
+}
+
+.liquid-frosted-btn:hover {
+  background: var(--mw-liquid-tile-hover, rgba(10, 12, 18, 0.78));
+}
+
+.liquid-frosted-btn-danger:hover {
+  background: #e0281e;
+}
+
+/* Live activity glowing borders (strictly for collapsed Dynamic Island) */
+.island-glow-pomodoro {
+  border: 2.5px solid #30d158 !important;
+  box-shadow: 0 0 8px rgba(48, 209, 88, 0.96),
+    0 0 16px rgba(48, 209, 88, 0.65),
+    inset 0 0 6px rgba(48, 209, 88, 0.36) !important;
+}
+
+.island-glow-timer {
+  border: 2.5px solid #ffd60a !important;
+  box-shadow: 0 0 8px rgba(255, 214, 10, 0.96),
+    0 0 16px rgba(255, 214, 10, 0.65),
+    inset 0 0 6px rgba(255, 214, 10, 0.34) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

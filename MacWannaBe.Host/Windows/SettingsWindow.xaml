@@ -1,0 +1,17 @@
+<Window x:Class="MacWannaBe.Host.Windows.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="MacWannaBe Settings"
+        Width="790"
+        Height="560"
+        MinWidth="680"
+        MinHeight="460"
+        WindowStartupLocation="CenterScreen"
+        WindowStyle="SingleBorderWindow"
+        Background="#0E0E12"
+        ShowInTaskbar="True">
+    <Grid Background="#0E0E12">
+        <wv2:WebView2 x:Name="WebView" DefaultBackgroundColor="#0E0E12" />
+    </Grid>
+</Window>
