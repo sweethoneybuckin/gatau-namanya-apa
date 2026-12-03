@@ -4,3 +4,4 @@ features needs or soon to be considered and implemented:
 3. using user's phone as the device's webcam
 4. Export to pdf and any
 5. Teleprompter
+6. QR reader
