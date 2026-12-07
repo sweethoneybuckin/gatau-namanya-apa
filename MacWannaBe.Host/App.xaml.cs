@@ -16,7 +16,7 @@ namespace MacWannaBe.Host;
 public partial class App : Application
 {
     private const double IslandStripWidthDip = 740;
-    private const double IslandStripHeightDip = 376;
+    private const double IslandStripHeightDip = 424;
     private const double DockStripMaxWidthDip = 1760;
     private const double DockStripHeightDip = 368;
 
@@ -101,6 +101,8 @@ public partial class App : Application
 
     private volatile bool _telemetryBusy;
     private int _mediaPushQueued;
+    private string _lastTrackIdentity = string.Empty;
+    private CancellationTokenSource? _mediaFollowUpCts;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -123,6 +125,7 @@ public partial class App : Application
         _systemControl.HardwareVolumeChanged += OnHardwareVolumeChanged;
         _systemControl.HardwareBrightnessChanged += OnHardwareBrightnessChanged;
         _mediaService.MediaChanged += OnSmtcMediaChanged;
+        _mediaService.MediaMetadataChanged += OnSmtcMediaMetadataChanged;
         _notificationService.NotificationsChanged += OnNotificationsChanged;
         _notificationService.NewNotificationArrived += OnNewNotificationArrived;
         _notificationService.Start();
@@ -203,7 +206,7 @@ public partial class App : Application
         var screen = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
         double scale = GetDpiScale();
         int w = Math.Min(screen.Width - 16, (int)Math.Round(IslandStripWidthDip * scale));
-        int h = Math.Min(screen.Height / 2, (int)Math.Round(IslandStripHeightDip * scale));
+        int h = Math.Min((int)(screen.Height * 0.65), (int)Math.Round(IslandStripHeightDip * scale));
         int x = screen.Left + (screen.Width - w) / 2;
         int y = screen.Top;
         return new Rectangle(x, y, Math.Max(320, w), Math.Max(160, h));
@@ -624,9 +627,7 @@ public partial class App : Application
                 MediaTrackSnapshot? track = islandEnabled ? await _mediaService.ReadCurrentTrackAsync() : null;
 
                 string controlJson = JsonSerializer.Serialize(controlSnap);
-                string mediaSig = track is null
-                    ? "null"
-                    : $"{track.artist}|{track.title}|{track.isPlaying}|{Math.Round(track.positionSec, 1)}|{track.durationSec}|{track.coverUrl?.Length ?? 0}";
+                string mediaSig = BuildMediaSignature(track);
 
                 return (isFullscreen, metrics, controlSnap, dockApps, dockSig, recycleBinIcon, tone, track, controlJson, mediaSig);
             });
@@ -733,15 +734,56 @@ public partial class App : Application
         }
     }
 
+    private static string BuildMediaSignature(MediaTrackSnapshot? track) =>
+        track is null
+            ? "null"
+            : $"{track.artist}|{track.title}|{track.album}|{track.coverHash}|{track.isPlaying}|{Math.Round(track.positionSec, 1)}|{track.durationSec}";
+
+    private void OnSmtcMediaMetadataChanged()
+    {
+        ScheduleMediaFollowUpRefreshes();
+    }
+
+    private void ScheduleMediaFollowUpRefreshes()
+    {
+        CancellationTokenSource nextCts = new();
+        var prev = Interlocked.Exchange(ref _mediaFollowUpCts, nextCts);
+        try { prev?.Cancel(); prev?.Dispose(); } catch { }
+
+        var token = nextCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Browsers like YouTube Music / Chrome often update Title, Artist, and Artwork asynchronously
+                // over 250ms-1800ms after a skip without always firing extra SMTC events.
+                int[] delaysMs = [350, 650, 1000];
+                foreach (int delay in delaysMs)
+                {
+                    await Task.Delay(delay, token);
+                    await PushFreshMediaNowAsync(forceRefreshCover: true);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Newer track transition superseded this burst
+            }
+            catch
+            {
+                // Ignore transient SMTC errors
+            }
+        });
+    }
+
     private void OnSmtcMediaChanged()
     {
-        // Coalesce bursty SMTC property/timeline notifications into a single instant push (~75ms)
+        // Coalesce bursty SMTC property/timeline notifications into a single instant push (~60ms)
         if (Interlocked.Exchange(ref _mediaPushQueued, 1) != 0) return;
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(75);
+                await Task.Delay(60);
                 Interlocked.Exchange(ref _mediaPushQueued, 0);
                 await PushFreshMediaNowAsync();
             }
@@ -752,18 +794,30 @@ public partial class App : Application
         });
     }
 
-    private async Task PushFreshMediaNowAsync()
+    private async Task PushFreshMediaNowAsync(bool forceRefreshCover = false, bool forceSend = false)
     {
         try
         {
-            var track = await _mediaService.ReadCurrentTrackAsync();
-            string mediaSig = track is null
-                ? "null"
-                : $"{track.artist}|{track.title}|{track.isPlaying}|{Math.Round(track.positionSec, 1)}|{track.durationSec}|{track.coverUrl?.Length ?? 0}";
+            var track = await _mediaService.ReadCurrentTrackAsync(forceRefreshCover);
+            string mediaSig = BuildMediaSignature(track);
+            string identity = track is null ? string.Empty : $"{track.artist}::{track.title}::{track.album}";
+            bool trackSwitched = !string.Equals(identity, _lastTrackIdentity, StringComparison.Ordinal);
+            if (trackSwitched)
+            {
+                _lastTrackIdentity = identity;
+                if (!string.IsNullOrEmpty(identity))
+                {
+                    ScheduleMediaFollowUpRefreshes();
+                }
+            }
+
             _ = Dispatcher.BeginInvoke(() =>
             {
-                _lastMediaJson = mediaSig;
-                _islandOverlay?.SendMessage("media:update", track);
+                if (forceSend || mediaSig != _lastMediaJson)
+                {
+                    _lastMediaJson = mediaSig;
+                    _islandOverlay?.SendMessage("media:update", track);
+                }
             });
         }
         catch
@@ -810,6 +864,24 @@ public partial class App : Application
         _settingsWindow.Activate();
     }
 
+    private async Task PushBluetoothScanAsync()
+    {
+        if (_systemControl is null) return;
+        try
+        {
+            object bt = await _systemControl.ScanBluetoothDevicesAsync();
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                _islandOverlay?.SendMessage("control:state", bt);
+                _dockOverlay?.SendMessage("control:state", bt);
+            });
+        }
+        catch
+        {
+            // Ignore Bluetooth scan errors on machines without Bluetooth hardware
+        }
+    }
+
     private async Task PushWifiScanAsync()
     {
         if (_systemControl is null) return;
@@ -835,7 +907,19 @@ public partial class App : Application
             case "app:ready":
                 _ = RunBackgroundTelemetryTickAsync(forceSend: true);
                 _ = PushWifiScanAsync();
+                _ = PushBluetoothScanAsync();
                 PushNotificationsSnapshot();
+                break;
+            case "notifications:sendTest":
+                if (_islandEnabled)
+                {
+                    if (_islandState == "expanded")
+                    {
+                        _islandState = "collapsed";
+                        _islandOverlay?.SendMessage("island:collapse");
+                    }
+                    _ = Task.Run(() => _notificationService.TriggerTestNotification());
+                }
                 break;
             case "notifications:dismiss":
                 if (payload?.ValueKind == JsonValueKind.String)
@@ -913,7 +997,7 @@ public partial class App : Application
                 _dockOverlay?.ResetDockGlassHover();
                 break;
             case "media:refresh":
-                _ = PushFreshMediaNowAsync();
+                _ = PushFreshMediaNowAsync(forceRefreshCover: true, forceSend: true);
                 break;
             case "media:togglePlayPause":
                 _ = _mediaService.TogglePlayPauseAsync().ContinueWith(async _ =>
@@ -925,16 +1009,29 @@ public partial class App : Application
             case "media:next":
                 _ = _mediaService.NextAsync().ContinueWith(async _ =>
                 {
-                    await Task.Delay(250);
-                    await PushFreshMediaNowAsync();
+                    await Task.Delay(180);
+                    await PushFreshMediaNowAsync(forceRefreshCover: true);
+                    ScheduleMediaFollowUpRefreshes();
                 });
                 break;
             case "media:prev":
                 _ = _mediaService.PreviousAsync().ContinueWith(async _ =>
                 {
-                    await Task.Delay(250);
-                    await PushFreshMediaNowAsync();
+                    await Task.Delay(180);
+                    await PushFreshMediaNowAsync(forceRefreshCover: true);
+                    ScheduleMediaFollowUpRefreshes();
                 });
+                break;
+            case "media:seek":
+                if (payload?.ValueKind == JsonValueKind.Number)
+                {
+                    double targetSec = payload.Value.GetDouble();
+                    _ = _mediaService.SeekAsync(targetSec).ContinueWith(async _ =>
+                    {
+                        await Task.Delay(140);
+                        await PushFreshMediaNowAsync();
+                    });
+                }
                 break;
             case "control:brightness":
                 if (payload?.ValueKind == JsonValueKind.Number)
@@ -952,6 +1049,40 @@ public partial class App : Application
                 if (payload?.ValueKind == JsonValueKind.True || payload?.ValueKind == JsonValueKind.False)
                     _systemControl?.SetDarkMode(payload.Value.GetBoolean());
                 break;
+            case "control:wifi":
+                if (payload?.ValueKind == JsonValueKind.True || payload?.ValueKind == JsonValueKind.False)
+                {
+                    bool enabled = payload.Value.GetBoolean();
+                    _ = _systemControl?.SetWifiEnabledAsync(enabled).ContinueWith(async _ =>
+                    {
+                        await Task.Delay(500);
+                        await PushWifiScanAsync();
+                    });
+                }
+                break;
+            case "control:bluetooth":
+                if (payload?.ValueKind == JsonValueKind.True || payload?.ValueKind == JsonValueKind.False)
+                {
+                    bool enabled = payload.Value.GetBoolean();
+                    _ = _systemControl?.SetBluetoothEnabledAsync(enabled).ContinueWith(async _ =>
+                    {
+                        await Task.Delay(600);
+                        await PushBluetoothScanAsync();
+                    });
+                }
+                break;
+            case "control:airplane":
+                if (payload?.ValueKind == JsonValueKind.True || payload?.ValueKind == JsonValueKind.False)
+                {
+                    bool on = payload.Value.GetBoolean();
+                    _ = _systemControl?.SetAirplaneModeAsync(on).ContinueWith(async _ =>
+                    {
+                        await Task.Delay(600);
+                        await PushWifiScanAsync();
+                        await PushBluetoothScanAsync();
+                    });
+                }
+                break;
             case "control:wifiScan":
                 _ = PushWifiScanAsync();
                 break;
@@ -960,6 +1091,20 @@ public partial class App : Application
                 {
                     string ssid = payload.Value.GetString() ?? string.Empty;
                     _ = _systemControl?.ConnectWifiAsync(ssid).ContinueWith(_ => PushWifiScanAsync());
+                }
+                break;
+            case "control:bluetoothScan":
+                _ = PushBluetoothScanAsync();
+                break;
+            case "control:bluetoothToggleDevice":
+                if (payload?.ValueKind == JsonValueKind.String)
+                {
+                    string devId = payload.Value.GetString() ?? string.Empty;
+                    _ = _systemControl?.ToggleBluetoothDeviceAsync(devId).ContinueWith(async _ =>
+                    {
+                        await Task.Delay(1100);
+                        await PushBluetoothScanAsync();
+                    });
                 }
                 break;
             case "control:lock":

@@ -42,6 +42,8 @@ public sealed class NotificationService : IDisposable
     private readonly object _syncLock = new();
     private readonly HashSet<long> _dismissedIds = [];
     private readonly HashSet<long> _seenIds = [];
+    private readonly List<WindowsNotificationDto> _testNotifications = [];
+    private int _testNotifCounter;
     private readonly ConcurrentDictionary<string, (string Name, string? IconUrl)> _appMetaCache = new(StringComparer.OrdinalIgnoreCase);
 
     private FileSystemWatcher? _watcher;
@@ -192,6 +194,7 @@ public sealed class NotificationService : IDisposable
         lock (_syncLock)
         {
             _dismissedIds.Add(id);
+            _testNotifications.RemoveAll(n => n.id == idStr);
             updated = _latest.Where(n => n.id != idStr).ToList();
             _latest = updated;
             _lastSignature = ComputeSignature(updated);
@@ -211,10 +214,63 @@ public sealed class NotificationService : IDisposable
                     _dismissedIds.Add(id);
                 }
             }
+            _testNotifications.Clear();
             _latest = updated;
             _lastSignature = string.Empty;
         }
         NotificationsChanged?.Invoke(updated);
+    }
+
+    /// <summary>
+    /// Injects a realistic local test notification so the user can preview both the
+    /// collapsed Dynamic Island top HUD banner and the Home notification card in 1 click.
+    /// </summary>
+    public void TriggerTestNotification()
+    {
+        if (_disposed) return;
+
+        int seq = Interlocked.Increment(ref _testNotifCounter);
+        (string AppId, string FallbackName, string Title, string Body) sample = (seq % 3) switch
+        {
+            1 => ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "WhatsApp", "Test WhatsApp", "Ini contoh notifikasi dummy untuk cek tampilan Dynamic Island."),
+            2 => ("com.squirrel.Discord.Discord", "Discord", "#general (Test)", "Build terbaru siap dicek tanpa perlu kirim chat dari HP."),
+            _ => ("Microsoft.Windows.Shell.RunDialog", "MacWannaBe", "Test Notification", "Pop-up notifikasi Dynamic Island berjalan normal.")
+        };
+
+        var (resolvedName, iconUrl) = ResolveAppMetadata(sample.AppId);
+        string displayName = string.IsNullOrWhiteSpace(resolvedName) || resolvedName == "RunDialog"
+            ? sample.FallbackName
+            : resolvedName;
+
+        var dto = new WindowsNotificationDto(
+            id: (-seq).ToString(),
+            appId: sample.AppId,
+            appName: displayName,
+            title: sample.Title,
+            body: sample.Body,
+            timestampMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            iconUrl: iconUrl);
+
+        IReadOnlyList<WindowsNotificationDto> merged;
+        lock (_syncLock)
+        {
+            _testNotifications.Insert(0, dto);
+            if (_testNotifications.Count > 10)
+            {
+                _testNotifications.RemoveRange(10, _testNotifications.Count - 10);
+            }
+
+            merged = _testNotifications
+                .Concat(_latest.Where(x => !long.TryParse(x.id, out long nid) || nid > 0))
+                .OrderByDescending(x => x.timestampMs)
+                .Take(30)
+                .ToList();
+            _latest = merged;
+            _lastSignature = ComputeSignature(merged);
+        }
+
+        NotificationsChanged?.Invoke(merged);
+        NewNotificationArrived?.Invoke(dto);
     }
 
     public static void OpenNotificationApp(string appId)
@@ -264,6 +320,9 @@ public sealed class NotificationService : IDisposable
         {
             var filtered = parsed
                 .Where(n => !long.TryParse(n.id, out long numId) || !_dismissedIds.Contains(numId))
+                .Concat(_testNotifications)
+                .OrderByDescending(n => n.timestampMs)
+                .Take(30)
                 .ToList();
 
             if (!_baselineSeeded)

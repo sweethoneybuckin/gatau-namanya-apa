@@ -19,6 +19,7 @@ import {
 } from '../Icons';
 import { CollapsedPill } from './CollapsedPill';
 import { HudPill } from './HudPill';
+import { AlarmPopupPill } from './AlarmPopupPill';
 import { DropChoiceView, DropOcrResultView, isImageFileObject } from './DropActionOverlay';
 import { HomePanel } from './panels/HomePanel';
 import { ControlPanel } from './panels/ControlPanel';
@@ -40,11 +41,11 @@ const TABS: { id: IslandTab; label: string; icon: React.ReactNode }[] = [
 
 const TAB_VIEWPORT_HEIGHT: Record<IslandTab, number> = {
   home: 248,
-  control: 262,
+  control: 174,
   shelf: 196,
   todo: 244,
   notes: 264,
-  time: 174,
+  time: 214,
   system: 146,
 };
 
@@ -139,12 +140,17 @@ export const DynamicIsland: React.FC = () => {
     settings,
     activeTab,
     setActiveTab,
+    controlSubPage,
+    setControlSubPage,
     islandExpanded,
     setIslandExpanded,
     islandVisible,
     setIslandVisible,
     hud,
     dismissHud,
+    ringingAlarm,
+    snoozeRingingAlarm,
+    dismissRingingAlarm,
     collapsedActivity,
     liquidUsesDarkInk,
     islandIdleRevealed,
@@ -167,6 +173,9 @@ export const DynamicIsland: React.FC = () => {
   const hideTimeoutRef = useRef<number | null>(null);
   const islandRef = useRef<HTMLDivElement | null>(null);
   const settleFallbackRef = useRef<number | null>(null);
+  const isPointerInsideRef = useRef<boolean>(false);
+  const prevExpandedForHideRef = useRef<boolean>(islandExpanded);
+  const prevAlarmRingingRef = useRef<boolean>(Boolean(ringingAlarm));
   const prevPillGeoRef = useRef<{
     expanded: boolean;
     hasHud: boolean;
@@ -191,8 +200,11 @@ export const DynamicIsland: React.FC = () => {
         ? settings.pomodoroShortBreakMinutes
         : settings.pomodoroLongBreakMinutes) * 60;
 
+  const isAlarmRinging = Boolean(ringingAlarm);
+  const isExpandedView = islandExpanded && !isAlarmRinging;
+
   const activePillBorder =
-    !islandExpanded && !hud
+    !isExpandedView && !hud && !isAlarmRinging
       ? collapsedActivity.kind === 'recording'
         ? {
             color: '#FF453A',
@@ -223,8 +235,9 @@ export const DynamicIsland: React.FC = () => {
     !suppressed &&
     (settings.islandAlwaysShow ||
       islandVisible ||
-      islandExpanded ||
+      isExpandedView ||
       Boolean(hud) ||
+      isAlarmRinging ||
       dragOverTopActive ||
       idleRevealed);
 
@@ -234,28 +247,48 @@ export const DynamicIsland: React.FC = () => {
   const islandTopMargin = 12;
 
   // Explicit target geometry for silky symmetric collapsed <-> expanded morph (zero layout rubber-stretch)
-  const collapsedWidth = hud
-    ? hud.kind === 'notification'
-      ? 312
-      : 266
-    : collapsedActivity.kind === 'idle'
-      ? 124
-      : collapsedActivity.kind === 'recording'
-        ? 236
-        : collapsedActivity.kind === 'music'
-          ? 234
-          : 228;
-  const collapsedHeight = hud ? (hud.kind === 'notification' ? 46 : 42) : 38;
+  const collapsedWidth = isAlarmRinging
+    ? 396
+    : hud
+      ? hud.kind === 'notification'
+        ? 312
+        : 266
+      : collapsedActivity.kind === 'idle'
+        ? 124
+        : collapsedActivity.kind === 'recording'
+          ? 236
+          : collapsedActivity.kind === 'music'
+            ? 234
+            : 228;
+  const collapsedHeight = isAlarmRinging
+    ? 64
+    : hud
+      ? hud.kind === 'notification'
+        ? 46
+        : 42
+      : 38;
+  const controlViewportHeight =
+    controlSubPage === 'wifi' || controlSubPage === 'bluetooth'
+      ? 296
+      : controlSubPage === 'ocr'
+        ? 256
+        : TAB_VIEWPORT_HEIGHT.control;
   const activeViewportHeight = fileDragOverlay.active
     ? 208
     : dropOcr
       ? 264
-      : TAB_VIEWPORT_HEIGHT[activeTab];
+      : activeTab === 'control'
+        ? controlViewportHeight
+        : TAB_VIEWPORT_HEIGHT[activeTab];
   const expandedWidth = 672;
   const expandedHeight = activeViewportHeight + 52;
-  const targetWidth = islandExpanded ? expandedWidth : collapsedWidth;
-  const targetHeight = islandExpanded ? expandedHeight : collapsedHeight;
-  const targetRadius = islandExpanded ? 28 : Math.round(collapsedHeight / 2);
+  const targetWidth = isExpandedView ? expandedWidth : collapsedWidth;
+  const targetHeight = isExpandedView ? expandedHeight : collapsedHeight;
+  const targetRadius = isExpandedView
+    ? 28
+    : isAlarmRinging
+      ? 16
+      : Math.round(collapsedHeight / 2);
 
   // Keep the draining progress ring hidden while collapsing/morphing, and fade it in ONLY after
   // Dynamic Island has settled perfectly into its collapsed capsule geometry.
@@ -266,7 +299,7 @@ export const DynamicIsland: React.FC = () => {
     }
 
     const prev = prevPillGeoRef.current;
-    const isCollapsedPill = shouldShow && !islandExpanded && !hud;
+    const isCollapsedPill = shouldShow && !isExpandedView && !hud && !isAlarmRinging;
 
     if (!isCollapsedPill) {
       setCollapseSettled(false);
@@ -289,8 +322,8 @@ export const DynamicIsland: React.FC = () => {
     }
 
     prevPillGeoRef.current = {
-      expanded: islandExpanded,
-      hasHud: Boolean(hud),
+      expanded: isExpandedView,
+      hasHud: Boolean(hud) || isAlarmRinging,
       width: collapsedWidth,
       height: collapsedHeight,
     };
@@ -301,10 +334,10 @@ export const DynamicIsland: React.FC = () => {
         settleFallbackRef.current = null;
       }
     };
-  }, [shouldShow, islandExpanded, hud, collapsedWidth, collapsedHeight]);
+  }, [shouldShow, isExpandedView, hud, isAlarmRinging, collapsedWidth, collapsedHeight]);
 
   const handleCapsuleAnimationComplete = () => {
-    if (!shouldShow || islandExpanded || hud) return;
+    if (!shouldShow || isExpandedView || hud || isAlarmRinging) return;
     const el = islandRef.current;
     if (el) {
       const rect = el.getBoundingClientRect();
@@ -333,11 +366,18 @@ export const DynamicIsland: React.FC = () => {
       });
       return;
     }
-    if (islandExpanded) {
+    if (isExpandedView) {
       sendHostCommand('island:hitRect', {
         state: 'expanded',
         width: expandedWidth + 4,
         height: expandedHeight + 8,
+        topOffset: islandTopMargin + 4,
+      });
+    } else if (isAlarmRinging) {
+      sendHostCommand('island:hitRect', {
+        state: 'alarm',
+        width: Math.ceil(collapsedWidth * collapsedScale) + 12,
+        height: Math.ceil(collapsedHeight * collapsedScale) + 12,
         topOffset: islandTopMargin + 4,
       });
     } else if (hud) {
@@ -358,7 +398,8 @@ export const DynamicIsland: React.FC = () => {
   }, [
     isNative,
     shouldShow,
-    islandExpanded,
+    isExpandedView,
+    isAlarmRinging,
     hud,
     collapsedWidth,
     collapsedHeight,
@@ -378,7 +419,7 @@ export const DynamicIsland: React.FC = () => {
     enabled: isNative && settings.islandTheme !== 'pitch',
     visible: shouldShow,
     radius: targetRadius,
-    wakeKey: `${shouldShow}-${islandExpanded}-${activeTab}-${Boolean(hud)}-${fileDragOverlay.active}-${Boolean(dropOcr)}-${collapsedActivity.kind}-${settings.islandTheme}-${settings.islandScalePercent}`,
+    wakeKey: `${shouldShow}-${isExpandedView}-${activeTab}-${controlSubPage}-${Boolean(hud)}-${isAlarmRinging}-${fileDragOverlay.active}-${Boolean(dropOcr)}-${collapsedActivity.kind}-${settings.islandTheme}-${settings.islandScalePercent}`,
   });
 
   const clearHideTimer = () => {
@@ -390,20 +431,82 @@ export const DynamicIsland: React.FC = () => {
 
   const revealIsland = () => {
     if (suppressed) return;
+    isPointerInsideRef.current = true;
     clearHideTimer();
     setIslandVisible(true);
   };
 
-  const scheduleHideIsland = () => {
-    if (settings.islandAlwaysShow || islandExpanded || dragOverTopActive) return;
+  const scheduleHideIsland = (minDelayMs = 0) => {
+    if (
+      settings.islandAlwaysShow ||
+      isExpandedView ||
+      dragOverTopActive ||
+      Boolean(hud) ||
+      isAlarmRinging
+    ) {
+      return;
+    }
     clearHideTimer();
+    const waitMs = Math.max(minDelayMs, settings.islandAutoHideDelayMs);
     hideTimeoutRef.current = window.setTimeout(() => {
-      setIslandVisible(false);
-    }, settings.islandAutoHideDelayMs);
+      hideTimeoutRef.current = null;
+      if (!isPointerInsideRef.current) {
+        setIslandVisible(false);
+      }
+    }, waitMs);
   };
+
+  const handlePointerLeaveIsland = () => {
+    isPointerInsideRef.current = false;
+    scheduleHideIsland();
+  };
+
+  // Clear pointer-inside flag if the overlay window loses focus (e.g. clicking another app outside)
+  useEffect(() => {
+    const onBlur = () => {
+      isPointerInsideRef.current = false;
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, []);
+
+  // Ensure Auto-Hide runs smoothly after collapsing from expanded OR after a HUD banner / alarm finishes
+  useEffect(() => {
+    const justCollapsed = prevExpandedForHideRef.current && !isExpandedView;
+    const justEndedAlarm = prevAlarmRingingRef.current && !isAlarmRinging;
+    prevExpandedForHideRef.current = isExpandedView;
+    prevAlarmRingingRef.current = isAlarmRinging;
+
+    if (
+      settings.islandAlwaysShow ||
+      isExpandedView ||
+      dragOverTopActive ||
+      Boolean(hud) ||
+      isAlarmRinging
+    ) {
+      clearHideTimer();
+      return;
+    }
+
+    if (islandVisible && !isPointerInsideRef.current) {
+      // Wait for the collapse/morph spring to settle before sliding upward out of view
+      scheduleHideIsland(justCollapsed || justEndedAlarm ? 320 : 0);
+    }
+
+    return () => clearHideTimer();
+  }, [
+    isExpandedView,
+    islandVisible,
+    hud,
+    isAlarmRinging,
+    dragOverTopActive,
+    settings.islandAlwaysShow,
+    settings.islandAutoHideDelayMs,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isAlarmRinging) return;
       if (e.altKey && (e.code === 'Space' || e.key.toLowerCase() === 'n')) {
         if (suppressed) return;
         e.preventDefault();
@@ -411,13 +514,27 @@ export const DynamicIsland: React.FC = () => {
         setIslandExpanded(!islandExpanded);
       } else if (e.key === 'Escape' && islandExpanded) {
         e.preventDefault();
+        if (activeTab === 'control' && controlSubPage !== 'main') {
+          setControlSubPage('main');
+          return;
+        }
         clearDropOcr();
         setIslandExpanded(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [clearDropOcr, islandExpanded, setIslandExpanded, setIslandVisible, suppressed]);
+  }, [
+    activeTab,
+    clearDropOcr,
+    controlSubPage,
+    isAlarmRinging,
+    islandExpanded,
+    setControlSubPage,
+    setIslandExpanded,
+    setIslandVisible,
+    suppressed,
+  ]);
 
   useEffect(() => {
     if (!islandExpanded) {
@@ -427,6 +544,7 @@ export const DynamicIsland: React.FC = () => {
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (islandRef.current && target && !islandRef.current.contains(target)) {
+        isPointerInsideRef.current = false;
         clearDropOcr();
         setIslandExpanded(false);
       }
@@ -536,7 +654,7 @@ export const DynamicIsland: React.FC = () => {
       {!suppressed && hoverZonePx > 0 && (
         <div
           onMouseEnter={revealIsland}
-          onMouseLeave={scheduleHideIsland}
+          onMouseLeave={handlePointerLeaveIsland}
           onDragEnter={revealIsland}
           style={{ height: hoverZonePx }}
           className="fixed top-0 left-1/2 -translate-x-1/2 w-[340px] max-w-[80vw] pointer-events-auto flex items-start justify-center z-30"
@@ -560,7 +678,7 @@ export const DynamicIsland: React.FC = () => {
           <motion.div
             ref={islandRef}
             onMouseEnter={revealIsland}
-            onMouseLeave={scheduleHideIsland}
+            onMouseLeave={handlePointerLeaveIsland}
             onDragOver={(e) => e.preventDefault()}
             onDrop={handleDirectDrop}
             initial={{
@@ -574,7 +692,7 @@ export const DynamicIsland: React.FC = () => {
             animate={{
               y: 4,
               opacity: 1,
-              scale: islandExpanded ? 1 : collapsedScale,
+              scale: isExpandedView ? 1 : collapsedScale,
               width: targetWidth,
               height: targetHeight,
               borderRadius: targetRadius,
@@ -583,16 +701,16 @@ export const DynamicIsland: React.FC = () => {
             transition={{
               y: { type: 'spring', stiffness: 200, damping: 24, mass: 1.0 },
               opacity: { duration: 0.22, ease: [0.22, 1, 0.36, 1] },
-              scale: islandExpanded
+              scale: isExpandedView
                 ? { type: 'spring', stiffness: 280, damping: 27, mass: 0.86 }
                 : { type: 'spring', stiffness: 340, damping: 33, mass: 0.8 },
-              width: islandExpanded
+              width: isExpandedView
                 ? { type: 'spring', stiffness: 295, damping: 27, mass: 0.86 }
                 : { type: 'spring', stiffness: 355, damping: 34, mass: 0.78 },
-              height: islandExpanded
+              height: isExpandedView
                 ? { type: 'spring', stiffness: 280, damping: 26, mass: 0.88 }
                 : { type: 'spring', stiffness: 355, damping: 34, mass: 0.78 },
-              borderRadius: islandExpanded
+              borderRadius: isExpandedView
                 ? { type: 'spring', stiffness: 295, damping: 28, mass: 0.86 }
                 : { type: 'spring', stiffness: 355, damping: 34, mass: 0.78 },
             }}
@@ -601,7 +719,12 @@ export const DynamicIsland: React.FC = () => {
               isNative ? 'mw-native-surface' : ''
             } ${liquidUsesDarkInk ? 'island-liquid-ink-dark' : ''}`}
             style={{
-              border: activePillBorder && collapseSettled ? 'none' : undefined,
+              border:
+                activePillBorder && collapseSettled
+                  ? 'none'
+                  : isAlarmRinging && settings.islandTheme !== 'liquid'
+                    ? '1px solid rgba(255, 159, 10, 0.42)'
+                    : undefined,
             }}
           >
             {/* 60fps Draining Glowing Border fading in strictly after the collapsed pill settles */}
@@ -623,7 +746,7 @@ export const DynamicIsland: React.FC = () => {
             <div className="relative w-full h-full overflow-hidden rounded-[inherit]">
               {/* Seamless album cover ambient glow bleeding smoothly behind the top navbar on Home */}
               <AnimatePresence>
-                {islandExpanded &&
+                {isExpandedView &&
                   !fileDragOverlay.active &&
                   !dropOcr &&
                   activeTab === 'home' &&
@@ -648,7 +771,7 @@ export const DynamicIsland: React.FC = () => {
               </AnimatePresence>
 
               <AnimatePresence initial={false}>
-                {islandExpanded ? (
+                {isExpandedView ? (
                   <motion.div
                     key="expanded"
                     initial={{ opacity: 0, scale: 0.96, x: '-50%' }}
@@ -792,6 +915,31 @@ export const DynamicIsland: React.FC = () => {
                     </motion.div>
                   </AnimatePresence>
                 </motion.div>
+                </motion.div>
+              ) : ringingAlarm ? (
+                <motion.div
+                  key={`alarm-${ringingAlarm.alarmId}-${ringingAlarm.triggeredAtMs}`}
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{
+                    opacity: 1,
+                    scale: 1,
+                    transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] },
+                  }}
+                  exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.1 } }}
+                  className="absolute inset-0 z-10 flex items-center justify-center"
+                >
+                  <AlarmPopupPill
+                    alarm={ringingAlarm}
+                    isLiquid={settings.islandTheme === 'liquid'}
+                    onSnooze={() => {
+                      isPointerInsideRef.current = false;
+                      snoozeRingingAlarm();
+                    }}
+                    onDismiss={() => {
+                      isPointerInsideRef.current = false;
+                      dismissRingingAlarm();
+                    }}
+                  />
                 </motion.div>
               ) : hud ? (
                 <motion.div

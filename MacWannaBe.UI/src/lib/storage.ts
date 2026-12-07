@@ -1,4 +1,4 @@
-import type { AppSettings, NoteItem, ShelfItem, TodoItem } from '../types';
+import type { AlarmItem, AppSettings, NoteItem, ShelfItem, TodoItem } from '../types';
 
 const KEYS = {
   settings: 'macwannabe.settings.v1',
@@ -6,6 +6,7 @@ const KEYS = {
   notes: 'macwannabe.notes.v1',
   shelf: 'macwannabe.shelf.v1',
   focusToday: 'macwannabe.focusToday.v1',
+  alarms: 'macwannabe.alarms.v1',
 } as const;
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -146,4 +147,20 @@ export function loadFocusSecondsToday(): number {
 
 export function saveFocusSecondsToday(seconds: number): void {
   safeWrite(KEYS.focusToday, { date: getTodayDateKey(), seconds: Math.max(0, Math.floor(seconds)) });
+}
+
+export function loadAlarms(): AlarmItem[] {
+  const raw = safeRead<AlarmItem[]>(KEYS.alarms, []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item) =>
+      item &&
+      typeof item.id === 'string' &&
+      typeof item.hour === 'number' &&
+      typeof item.minute === 'number'
+  );
+}
+
+export function saveAlarms(alarms: AlarmItem[]): void {
+  safeWrite(KEYS.alarms, alarms);
 }

@@ -297,6 +297,99 @@
   background: #e0281e;
 }
 
+/* Frosted Glass theme: borderless refractive glass surfaces for Control Center */
+.control-glass-surface,
+.control-glass-btn {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.03) 48%,
+      rgba(255, 255, 255, 0.08) 100%
+    ),
+    rgba(30, 34, 48, 0.44);
+  border: none;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.22),
+    inset 0 -1px 1px rgba(255, 255, 255, 0.06),
+    0 6px 14px rgba(0, 0, 0, 0.28);
+}
+
+.control-glass-btn:hover {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.22) 0%,
+      rgba(255, 255, 255, 0.06) 48%,
+      rgba(255, 255, 255, 0.12) 100%
+    ),
+    rgba(38, 43, 60, 0.54);
+}
+
+.control-glass-active-white {
+  background: linear-gradient(180deg, #ffffff 0%, #e5e8f2 100%);
+  border: none;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 1),
+    0 4px 16px rgba(255, 255, 255, 0.2);
+}
+
+.control-glass-active-white:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #eef0f7 100%);
+}
+
+.control-glass-active-amber {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(255, 255, 255, 0) 55%,
+      rgba(255, 255, 255, 0.08) 100%
+    ),
+    rgba(255, 159, 10, 0.9);
+  border: none;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.35),
+    0 4px 14px rgba(255, 159, 10, 0.3);
+}
+
+.control-glass-active-amber:hover {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.3) 0%,
+      rgba(255, 255, 255, 0.04) 55%,
+      rgba(255, 255, 255, 0.1) 100%
+    ),
+    rgba(255, 173, 46, 0.94);
+}
+
+.control-glass-active-red {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0) 55%,
+      rgba(255, 255, 255, 0.08) 100%
+    ),
+    rgba(255, 69, 58, 0.9);
+  border: none;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.3),
+    0 4px 14px rgba(255, 69, 58, 0.3);
+}
+
+.control-glass-active-red:hover {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.26) 0%,
+      rgba(255, 255, 255, 0.04) 55%,
+      rgba(255, 255, 255, 0.1) 100%
+    ),
+    rgba(255, 86, 76, 0.94);
+}
+
 /* Live activity glowing borders (strictly for collapsed Dynamic Island) */
 .island-glow-pomodoro {
   border: 2.5px solid #30d158 !important;

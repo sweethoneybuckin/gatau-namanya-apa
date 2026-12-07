@@ -8,9 +8,12 @@ import React, {
   useState,
 } from 'react';
 import type {
+  AlarmItem,
+  AlarmSnoozeMinutes,
   AppSettings,
   CollapsedActivity,
   ControlState,
+  ControlSubPage,
   DockAppItem,
   DropOcrState,
   FileDragOverlayState,
@@ -22,6 +25,7 @@ import type {
   NotificationItem,
   PomodoroPhase,
   PomodoroState,
+  RingingAlarmState,
   ScreenRecordState,
   ShelfItem,
   StopwatchState,
@@ -32,6 +36,11 @@ import type {
   TodoItem,
   WallpaperPreset,
 } from '../types';
+import {
+  findDueAlarm,
+  getAlarmMinuteKey,
+  normalizeAlarmDays,
+} from '../lib/alarms';
 import { extractTextFromImage } from '../lib/ocr';
 import {
   isNativeHostAvailable,
@@ -45,11 +54,13 @@ import {
   type RgbColor,
 } from '../lib/colorExtract';
 import {
+  loadAlarms,
   loadFocusSecondsToday,
   loadNotes,
   loadSettings,
   loadShelf,
   loadTodos,
+  saveAlarms,
   saveFocusSecondsToday,
   saveNotes,
   saveSettings,
@@ -178,6 +189,21 @@ const INITIAL_DOCK_APPS: DockAppItem[] = [
   },
 ];
 
+const INITIAL_NATIVE_CONTROL: ControlState = {
+  brightness: 75,
+  volume: 50,
+  wifiEnabled: true,
+  bluetoothEnabled: false,
+  airplaneMode: false,
+  darkMode: true,
+  micEnabled: true,
+  lastPickedColor: null,
+  wifiScanStatus: 'loading',
+  wifiNetworks: [],
+  bluetoothScanStatus: 'loading',
+  bluetoothDevices: [],
+};
+
 const INITIAL_CONTROL: ControlState = {
   brightness: 78,
   volume: 62,
@@ -211,6 +237,8 @@ interface AppContextValue {
   // Island shell state
   activeTab: IslandTab;
   setActiveTab: (tab: IslandTab) => void;
+  controlSubPage: ControlSubPage;
+  setControlSubPage: (page: ControlSubPage) => void;
   islandExpanded: boolean;
   setIslandExpanded: (open: boolean) => void;
   islandVisible: boolean;
@@ -252,6 +280,7 @@ interface AppContextValue {
   togglePlayPause: () => void;
   nextTrack: () => void;
   prevTrack: () => void;
+  seekMedia: (positionSec: number) => void;
   clearMediaPreview: () => void;
   restoreMediaPreview: () => void;
   refetchLyrics: () => void;
@@ -262,6 +291,7 @@ interface AppContextValue {
   clearAllNotifications: () => void;
   openNotificationApp: (appId: string) => void;
   refreshNotifications: () => void;
+  sendTestNotification: () => void;
 
   // Drag-and-Drop Overlay & Drop Pict-to-Text
   fileDragOverlay: FileDragOverlayState;
@@ -335,6 +365,26 @@ interface AppContextValue {
   resetStopwatch: () => void;
   lapStopwatch: () => void;
 
+  alarms: AlarmItem[];
+  ringingAlarm: RingingAlarmState | null;
+  addAlarm: (draft: {
+    label: string;
+    hour: number;
+    minute: number;
+    days: number[];
+    snoozeMinutes: AlarmSnoozeMinutes;
+  }) => void;
+  updateAlarm: (
+    id: string,
+    patch: Partial<
+      Pick<AlarmItem, 'label' | 'hour' | 'minute' | 'days' | 'snoozeMinutes' | 'enabled'>
+    >
+  ) => void;
+  toggleAlarm: (id: string) => void;
+  deleteAlarm: (id: string) => void;
+  snoozeRingingAlarm: () => void;
+  dismissRingingAlarm: () => void;
+
   // System Monitor
   metrics: SystemMetricsSnapshot;
   metricsHistory: SystemMetricsHistory;
@@ -360,11 +410,17 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isNative = useMemo(() => isNativeHostAvailable(), []);
+  const runsIslandOverlay = useMemo(() => {
+    if (typeof window === 'undefined') return true;
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    return mode !== 'dock' && mode !== 'settings';
+  }, []);
   const [now, setNow] = useState(() => new Date());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
 
   // Island & Settings Shell
   const [activeTab, setActiveTab] = useState<IslandTab>('home');
+  const [controlSubPage, setControlSubPage] = useState<ControlSubPage>('main');
   const [islandExpanded, setIslandExpanded] = useState(false);
   const [islandVisible, setIslandVisible] = useState(true);
   const [hud, setHud] = useState<HudPayload | null>(null);
@@ -474,7 +530,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [media?.coverUrl]);
 
   // Control
-  const [control, setControl] = useState<ControlState>(INITIAL_CONTROL);
+  const [control, setControl] = useState<ControlState>(() =>
+    isNative ? INITIAL_NATIVE_CONTROL : INITIAL_CONTROL
+  );
 
   // Screen Record
   const [screenRecord, setScreenRecord] = useState<ScreenRecordState>({
@@ -520,6 +578,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     isRunning: false,
     laps: [],
   });
+
+  const [alarms, setAlarms] = useState<AlarmItem[]>(() => loadAlarms());
+  const alarmsRef = useRef<AlarmItem[]>(alarms);
+  alarmsRef.current = alarms;
+  const [ringingAlarm, setRingingAlarm] = useState<RingingAlarmState | null>(null);
+  const ringingAlarmRef = useRef<RingingAlarmState | null>(ringingAlarm);
+  ringingAlarmRef.current = ringingAlarm;
 
   // System Monitor
   const [metrics, setMetrics] = useState<SystemMetricsSnapshot>(() => ({
@@ -569,6 +634,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const triggerHud = useCallback(
     (payload: HudPayload) => {
+      if (ringingAlarmRef.current) return;
       if (
         (payload.kind === 'volume' || payload.kind === 'brightness') &&
         !settings.islandShowVolumeBrightnessHud
@@ -612,6 +678,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     saveFocusSecondsToday(focusSecondsToday);
   }, [focusSecondsToday]);
+
+  useEffect(() => {
+    saveAlarms(alarms);
+  }, [alarms]);
+
+  // Always return Control Center to main view when leaving tab or collapsing island
+  useEffect(() => {
+    if (activeTab !== 'control' || !islandExpanded) {
+      setControlSubPage('main');
+    }
+  }, [activeTab, islandExpanded]);
+
+  // Alarm evaluator: runs only on the window hosting Dynamic Island so alarms fire once reliably
+  useEffect(() => {
+    if (!runsIslandOverlay) return;
+
+    const evaluateAlarms = () => {
+      if (ringingAlarmRef.current) return;
+      const currentNow = new Date();
+      const match = findDueAlarm(alarmsRef.current, currentNow);
+      if (!match) return;
+
+      const { alarm, isSnoozedRing, minuteKey } = match;
+      setAlarms((prev) =>
+        prev.map((item) =>
+          item.id === alarm.id
+            ? {
+                ...item,
+                snoozedUntilMs: null,
+                lastTriggeredKey: minuteKey,
+              }
+            : item
+        )
+      );
+
+      const nextRinging: RingingAlarmState = {
+        alarmId: alarm.id,
+        label: alarm.label.trim() || 'Alarm',
+        hour: isSnoozedRing ? currentNow.getHours() : alarm.hour,
+        minute: isSnoozedRing ? currentNow.getMinutes() : alarm.minute,
+        snoozeMinutes: alarm.snoozeMinutes,
+        isSnoozedRing,
+        triggeredAtMs: currentNow.getTime(),
+      };
+      ringingAlarmRef.current = nextRinging;
+      setRingingAlarm(nextRinging);
+      dismissHud();
+      setDropOcr(null);
+      setIslandExpanded(false);
+      setIslandVisible(true);
+    };
+
+    evaluateAlarms();
+    const id = window.setInterval(evaluateAlarms, 1000);
+    return () => window.clearInterval(id);
+  }, [dismissHud, runsIslandOverlay]);
 
   // Clock tick: only trigger a React state update when the minute actually changes (HH:mm),
   // eliminating 59 unnecessary full-tree re-renders every minute during Dock hover animations!
@@ -860,11 +982,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     settings.dockRevealIdleSeconds,
   ]);
 
-  // Sync settings instantly across separate WebView2 windows (Settings <-> Overlay)
+  // Sync settings and alarms across separate WebView2 windows (Settings <-> Overlay)
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'macwannabe.settings.v1') {
         setSettings(loadSettings());
+      } else if (e.key === 'macwannabe.alarms.v1') {
+        setAlarms(loadAlarms());
       }
     };
     window.addEventListener('storage', onStorage);
@@ -928,6 +1052,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return subscribeHostMessages((msg) => {
       switch (msg.type) {
         case 'island:toggle':
+          if (ringingAlarmRef.current) return;
           setIslandExpanded((v) => !v);
           setIslandVisible(true);
           break;
@@ -936,6 +1061,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           break;
         case 'island:visibility':
           if (typeof msg.payload === 'boolean') {
+            if (ringingAlarmRef.current && !msg.payload) return;
             setIslandVisible(msg.payload);
             if (!msg.payload) setIslandExpanded(false);
           }
@@ -1479,6 +1605,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     switchPreviewTrack(trackIndex - 1);
   }, [isNative, switchPreviewTrack, trackIndex]);
 
+  const seekMedia = useCallback(
+    (positionSec: number) => {
+      const clamped = Math.max(0, positionSec);
+      setMedia((prev) => {
+        if (!prev) return prev;
+        const safe = prev.durationSec > 0 ? Math.min(prev.durationSec, clamped) : clamped;
+        return {
+          ...prev,
+          positionSec: safe,
+          positionTimestampMs: Date.now(),
+        };
+      });
+      if (isNative) {
+        sendHostCommand('media:seek', clamped);
+      }
+    },
+    [isNative]
+  );
+
   const clearMediaPreview = useCallback(() => {
     setMedia(null);
     setLyrics({ status: 'empty', lines: [] });
@@ -1535,6 +1680,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sendHostCommand('notifications:refresh');
     }
   }, [isNative]);
+
+  const sendTestNotification = useCallback(() => {
+    if (isNative) {
+      sendHostCommand('notifications:sendTest');
+      return;
+    }
+    const nowMs = Date.now();
+    const sample: NotificationItem = {
+      id: `test-${nowMs}`,
+      appId: 'WhatsApp',
+      appName: 'WhatsApp (Test)',
+      title: 'Test Notification',
+      body: 'Ini contoh notifikasi dummy untuk cek tampilan Dynamic Island.',
+      timestampMs: nowMs,
+      iconUrl: './assets/dock/whatsapp.webp',
+    };
+    setNotifications((prev) => [sample, ...prev]);
+    setIslandExpanded(false);
+    setIslandVisible(true);
+    triggerHud({
+      kind: 'notification',
+      label: sample.title,
+      sublabel: sample.body,
+      iconUrl: sample.iconUrl,
+    });
+  }, [isNative, triggerHud]);
 
   // Drag-and-Drop Pict to Text (browser preview & web drop fallback)
   const runDropOcrOnFile = useCallback(async (file: File) => {
@@ -1701,16 +1872,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isNative]);
 
-  const toggleBluetoothDevice = useCallback((id: string) => {
-    sendHostCommand('control:bluetoothToggleDevice', id);
-    setControl((prev) => ({
-      ...prev,
-      bluetoothEnabled: true,
-      bluetoothDevices: prev.bluetoothDevices.map((d) =>
-        d.id === id ? { ...d, connected: !d.connected } : d
-      ),
-    }));
-  }, []);
+  const toggleBluetoothDevice = useCallback(
+    (id: string) => {
+      sendHostCommand('control:bluetoothToggleDevice', id);
+      if (isNative) {
+        setControl((prev) => ({
+          ...prev,
+          bluetoothEnabled: true,
+          bluetoothScanStatus: 'loading',
+        }));
+        return;
+      }
+      setControl((prev) => ({
+        ...prev,
+        bluetoothEnabled: true,
+        bluetoothDevices: prev.bluetoothDevices.map((d) =>
+          d.id === id ? { ...d, connected: !d.connected } : d
+        ),
+      }));
+    },
+    [isNative]
+  );
 
   const pickScreenColor = useCallback(async () => {
     if (isNative) {
@@ -2173,6 +2355,144 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   }, []);
 
+  // Alarm actions
+  const addAlarm = useCallback(
+    (draft: {
+      label: string;
+      hour: number;
+      minute: number;
+      days: number[];
+      snoozeMinutes: AlarmSnoozeMinutes;
+    }) => {
+      const hour = Math.max(0, Math.min(23, Math.floor(draft.hour)));
+      const minute = Math.max(0, Math.min(59, Math.floor(draft.minute)));
+      const days = normalizeAlarmDays(draft.days);
+      const currentNow = new Date();
+      const isCurrentMinute =
+        currentNow.getHours() === hour && currentNow.getMinutes() === minute;
+
+      const next: AlarmItem = {
+        id: `alarm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label: draft.label.trim(),
+        hour,
+        minute,
+        days,
+        snoozeMinutes: draft.snoozeMinutes,
+        enabled: true,
+        snoozedUntilMs: null,
+        lastTriggeredKey: isCurrentMinute ? getAlarmMinuteKey(currentNow) : null,
+      };
+      setAlarms((prev) => [...prev, next]);
+    },
+    []
+  );
+
+  const updateAlarm = useCallback(
+    (
+      id: string,
+      patch: Partial<
+        Pick<AlarmItem, 'label' | 'hour' | 'minute' | 'days' | 'snoozeMinutes' | 'enabled'>
+      >
+    ) => {
+      const currentNow = new Date();
+      const currentMinuteKey = getAlarmMinuteKey(currentNow);
+      setAlarms((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item;
+          const hour =
+            patch.hour !== undefined
+              ? Math.max(0, Math.min(23, Math.floor(patch.hour)))
+              : item.hour;
+          const minute =
+            patch.minute !== undefined
+              ? Math.max(0, Math.min(59, Math.floor(patch.minute)))
+              : item.minute;
+          const days = patch.days !== undefined ? normalizeAlarmDays(patch.days) : item.days;
+          const enabled = patch.enabled !== undefined ? patch.enabled : item.enabled;
+          const isCurrentMinute =
+            currentNow.getHours() === hour && currentNow.getMinutes() === minute;
+
+          return {
+            ...item,
+            label: patch.label !== undefined ? patch.label.trim() : item.label,
+            hour,
+            minute,
+            days,
+            snoozeMinutes: patch.snoozeMinutes ?? item.snoozeMinutes,
+            enabled,
+            snoozedUntilMs: null,
+            lastTriggeredKey: enabled && isCurrentMinute ? currentMinuteKey : null,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const toggleAlarm = useCallback((id: string) => {
+    const currentNow = new Date();
+    const currentMinuteKey = getAlarmMinuteKey(currentNow);
+    setAlarms((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextEnabled = !item.enabled;
+        const isCurrentMinute =
+          currentNow.getHours() === item.hour && currentNow.getMinutes() === item.minute;
+        return {
+          ...item,
+          enabled: nextEnabled,
+          snoozedUntilMs: null,
+          lastTriggeredKey: nextEnabled && isCurrentMinute ? currentMinuteKey : null,
+        };
+      })
+    );
+  }, []);
+
+  const deleteAlarm = useCallback((id: string) => {
+    setAlarms((prev) => prev.filter((item) => item.id !== id));
+    if (ringingAlarmRef.current?.alarmId === id) {
+      ringingAlarmRef.current = null;
+      setRingingAlarm(null);
+    }
+  }, []);
+
+  const snoozeRingingAlarm = useCallback(() => {
+    const active = ringingAlarmRef.current;
+    if (!active) return;
+    const snoozeUntil = Date.now() + active.snoozeMinutes * 60 * 1000;
+    setAlarms((prev) =>
+      prev.map((item) =>
+        item.id === active.alarmId
+          ? {
+              ...item,
+              enabled: true,
+              snoozedUntilMs: snoozeUntil,
+            }
+          : item
+      )
+    );
+    ringingAlarmRef.current = null;
+    setRingingAlarm(null);
+  }, []);
+
+  const dismissRingingAlarm = useCallback(() => {
+    const active = ringingAlarmRef.current;
+    if (!active) return;
+    setAlarms((prev) =>
+      prev.map((item) =>
+        item.id === active.alarmId
+          ? {
+              ...item,
+              snoozedUntilMs: null,
+              enabled: item.days.length === 0 ? false : item.enabled,
+            }
+          : item
+      )
+    );
+    ringingAlarmRef.current = null;
+    setRingingAlarm(null);
+  }, []);
+
   // Dock actions
   const clickDockApp = useCallback(
     (id: string) => {
@@ -2312,6 +2632,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     resetSettings,
     activeTab,
     setActiveTab,
+    controlSubPage,
+    setControlSubPage,
     islandExpanded,
     setIslandExpanded,
     islandVisible,
@@ -2347,6 +2669,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     togglePlayPause,
     nextTrack,
     prevTrack,
+    seekMedia,
     clearMediaPreview,
     restoreMediaPreview,
     refetchLyrics,
@@ -2357,6 +2680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearAllNotifications,
     openNotificationApp,
     refreshNotifications,
+    sendTestNotification,
     fileDragOverlay,
     setFileDragOverlay,
     dropOcr,
@@ -2413,6 +2737,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     startPauseStopwatch,
     resetStopwatch,
     lapStopwatch,
+    alarms,
+    ringingAlarm,
+    addAlarm,
+    updateAlarm,
+    toggleAlarm,
+    deleteAlarm,
+    snoozeRingingAlarm,
+    dismissRingingAlarm,
     metrics,
     metricsHistory,
     dockApps,

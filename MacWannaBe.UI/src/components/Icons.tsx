@@ -84,6 +84,27 @@ export const TimeIcon: React.FC<IconProps> = ({ size = 18, className }) => (
   </svg>
 );
 
+export const AlarmClockIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path
+      d="M4.2 6.8a3.2 3.2 0 0 1 4.4-3.7l-4.2 4.2a3.2 3.2 0 0 1-.2-.5ZM19.8 6.8a3.2 3.2 0 0 0-4.4-3.7l4.2 4.2c.08-.16.15-.33.2-.5Z"
+      fill="currentColor"
+    />
+    <path
+      fillRule="evenodd"
+      clipRule="evenodd"
+      d="M12 4.6a8.2 8.2 0 1 0 0 16.4 8.2 8.2 0 0 0 0-16.4Zm1.05 3.9a1.05 1.05 0 1 0-2.1 0v4.35c0 .35.18.68.47.88l2.65 1.75a1.05 1.05 0 1 0 1.16-1.75l-2.18-1.44V8.5Z"
+      fill="currentColor"
+    />
+    <path
+      d="M6.6 19.2l-1.3 1.5M17.4 19.2l1.3 1.5"
+      stroke="currentColor"
+      strokeWidth="2.1"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
 export const SystemIcon: React.FC<IconProps> = ({ size = 18, className }) => (
   <svg {...baseProps(size, className)}>
     <path
@@ -108,9 +129,9 @@ export const SettingsGearIcon: React.FC<IconProps> = ({ size = 18, className }) 
 
 export const WifiIcon: React.FC<IconProps> = ({ size = 18, className }) => (
   <svg {...baseProps(size, className)}>
-    <circle cx="12" cy="19.0" r="1.9" fill="currentColor" />
-    <path d="M 7.93 14.93 A 5.75 5.75 0 0 1 16.07 14.93" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-    <path d="M 4.33 11.33 A 10.85 10.85 0 0 1 19.67 11.33" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    <circle cx="12" cy="17.1" r="1.9" fill="currentColor" />
+    <path d="M 7.93 13.03 A 5.75 5.75 0 0 1 16.07 13.03" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+    <path d="M 4.33 9.43 A 10.85 10.85 0 0 1 19.67 9.43" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
   </svg>
 );
 

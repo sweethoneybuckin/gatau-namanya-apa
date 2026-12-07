@@ -5,6 +5,11 @@ using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using NAudio.CoreAudioApi;
+using Windows.Devices.Bluetooth;
+using Windows.Devices.Enumeration;
+using Windows.Devices.Enumeration.Pnp;
+using Windows.Devices.Radios;
+using Windows.Media.Audio;
 using MacWannaBe.Host.Native;
 
 namespace MacWannaBe.Host.Services;
@@ -25,6 +30,18 @@ public sealed class SystemControlService : IDisposable
     private volatile bool _lastVolumeMuted;
     private long _lastSelfVolumeTicks;
     private long _lastSelfBrightnessTicks;
+
+    // Single coalesced latest-value dispatchers for Volume & Brightness (eliminates thread-pool storms & out-of-order jumps)
+    private int _pendingVolume = -1;
+    private int _volumeWorkerRunning;
+    private int _pendingBrightness = -1;
+    private int _brightnessWorkerRunning;
+    private readonly object _lcdLock = new();
+    private IntPtr _lcdHandle = IntPtr.Zero;
+    private bool _lcdProbeFailed;
+    private volatile bool _lastWifiEnabled = true;
+    private volatile bool _lastBluetoothEnabled;
+    private readonly List<AudioPlaybackConnection> _activeAudioConnections = [];
 
     public event Action<int, bool>? HardwareVolumeChanged;
     public event Action<int>? HardwareBrightnessChanged;
@@ -203,27 +220,57 @@ public sealed class SystemControlService : IDisposable
     public void SetVolume(int percent)
     {
         int clamped = Math.Clamp(percent, 0, 100);
+        _lastVolumePercent = clamped;
+        _lastVolumeMuted = clamped == 0;
         Interlocked.Exchange(ref _lastSelfVolumeTicks, DateTime.UtcNow.Ticks);
-        _ = Task.Run(() =>
+        Interlocked.Exchange(ref _pendingVolume, clamped);
+
+        if (Interlocked.CompareExchange(ref _volumeWorkerRunning, 1, 0) == 0)
         {
-            try
+            _ = Task.Run(DrainVolumeQueue);
+        }
+    }
+
+    private void DrainVolumeQueue()
+    {
+        try
+        {
+            while (!_cts.IsCancellationRequested)
             {
-                if (_defaultRenderDevice is not null)
+                int target = Interlocked.Exchange(ref _pendingVolume, -1);
+                if (target < 0) break;
+
+                try
                 {
-                    _defaultRenderDevice.AudioEndpointVolume.Mute = false;
-                    _defaultRenderDevice.AudioEndpointVolume.MasterVolumeLevelScalar = clamped / 100f;
-                    return;
+                    if (_defaultRenderDevice is not null)
+                    {
+                        _defaultRenderDevice.AudioEndpointVolume.Mute = target == 0;
+                        _defaultRenderDevice.AudioEndpointVolume.MasterVolumeLevelScalar = target / 100f;
+                    }
+                    else
+                    {
+                        using var enumerator = new MMDeviceEnumerator();
+                        using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
+                        device.AudioEndpointVolume.Mute = target == 0;
+                        device.AudioEndpointVolume.MasterVolumeLevelScalar = target / 100f;
+                    }
                 }
-                using var enumerator = new MMDeviceEnumerator();
-                using var device = enumerator.GetDefaultAudioEndpoint(DataFlow.Render, Role.Multimedia);
-                device.AudioEndpointVolume.Mute = false;
-                device.AudioEndpointVolume.MasterVolumeLevelScalar = clamped / 100f;
+                catch
+                {
+                    // Ignore when no audio endpoint is active
+                }
             }
-            catch
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _volumeWorkerRunning, 0);
+            if (Volatile.Read(ref _pendingVolume) >= 0 &&
+                !_cts.IsCancellationRequested &&
+                Interlocked.CompareExchange(ref _volumeWorkerRunning, 1, 0) == 0)
             {
-                // Ignore when no audio endpoint is active
+                _ = Task.Run(DrainVolumeQueue);
             }
-        });
+        }
     }
 
     public int GetVolume()
@@ -309,10 +356,139 @@ public sealed class SystemControlService : IDisposable
         uint uTimeout,
         out IntPtr lpdwResult);
 
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint GENERIC_WRITE = 0x40000000;
+    private const uint FILE_SHARE_READ = 0x00000001;
+    private const uint FILE_SHARE_WRITE = 0x00000002;
+    private const uint OPEN_EXISTING = 3;
+    private const uint IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS = 0x00230498;
+    private const uint IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS = 0x0023049C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DISPLAY_BRIGHTNESS
+    {
+        public byte ucDisplayPolicy; // 1=AC, 2=DC, 3=Both
+        public byte ucACBrightness;
+        public byte ucDCBrightness;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFile(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        ref DISPLAY_BRIGHTNESS lpInBuffer,
+        uint nInBufferSize,
+        IntPtr lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        IntPtr lpInBuffer,
+        uint nInBufferSize,
+        out DISPLAY_BRIGHTNESS lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
     public int GetBrightness() => _cachedBrightness;
 
-    private static int ReadBrightnessWmiBlocking()
+    private IntPtr EnsureLcdHandleLocked()
     {
+        if (_lcdHandle != IntPtr.Zero && _lcdHandle != new IntPtr(-1))
+        {
+            return _lcdHandle;
+        }
+        if (_lcdProbeFailed) return IntPtr.Zero;
+
+        IntPtr h = CreateFile(
+            @"\\.\LCD",
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            0,
+            IntPtr.Zero);
+        if (h == IntPtr.Zero || h == new IntPtr(-1))
+        {
+            _lcdProbeFailed = true;
+            return IntPtr.Zero;
+        }
+        _lcdHandle = h;
+        return _lcdHandle;
+    }
+
+    private bool TrySetBrightnessLcd(int percent)
+    {
+        lock (_lcdLock)
+        {
+            IntPtr h = EnsureLcdHandleLocked();
+            if (h == IntPtr.Zero) return false;
+
+            byte level = (byte)Math.Clamp(percent, 0, 100);
+            var payload = new DISPLAY_BRIGHTNESS
+            {
+                ucDisplayPolicy = 3, // Apply to both AC & DC immediately
+                ucACBrightness = level,
+                ucDCBrightness = level
+            };
+            bool ok = DeviceIoControl(
+                h,
+                IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
+                ref payload,
+                (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(),
+                IntPtr.Zero,
+                0,
+                out _,
+                IntPtr.Zero);
+            if (!ok)
+            {
+                // Re-open handle once on transient display reset
+                CloseHandle(h);
+                _lcdHandle = IntPtr.Zero;
+            }
+            return ok;
+        }
+    }
+
+    private int ReadBrightnessWmiBlocking()
+    {
+        // Fast path: 0.05ms native \\.\LCD driver query
+        lock (_lcdLock)
+        {
+            IntPtr h = EnsureLcdHandleLocked();
+            if (h != IntPtr.Zero &&
+                DeviceIoControl(
+                    h,
+                    IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+                    IntPtr.Zero,
+                    0,
+                    out var cur,
+                    (uint)Marshal.SizeOf<DISPLAY_BRIGHTNESS>(),
+                    out _,
+                    IntPtr.Zero))
+            {
+                int val = cur.ucDisplayPolicy == 1 ? cur.ucACBrightness : cur.ucDCBrightness;
+                return Math.Clamp(val, 0, 100);
+            }
+        }
+
         try
         {
             var locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
@@ -338,26 +514,63 @@ public sealed class SystemControlService : IDisposable
         int clamped = Math.Clamp(percent, 0, 100);
         _cachedBrightness = clamped;
         Interlocked.Exchange(ref _lastSelfBrightnessTicks, DateTime.UtcNow.Ticks);
-        _ = Task.Run(() =>
+        Interlocked.Exchange(ref _pendingBrightness, clamped);
+
+        if (Interlocked.CompareExchange(ref _brightnessWorkerRunning, 1, 0) == 0)
         {
-            try
+            _ = Task.Run(DrainBrightnessQueue);
+        }
+    }
+
+    private void DrainBrightnessQueue()
+    {
+        try
+        {
+            while (!_cts.IsCancellationRequested)
             {
-                var locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
-                if (locatorType is null) return;
-                dynamic? locator = Activator.CreateInstance(locatorType);
-                if (locator is null) return;
-                dynamic services = locator.ConnectServer(".", @"root\wmi");
-                dynamic methods = services.ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods");
-                foreach (dynamic m in methods)
+                int target = Interlocked.Exchange(ref _pendingBrightness, -1);
+                if (target < 0) break;
+
+                // 1. Primary (~0.1ms instant hardware response): native \\.\LCD driver IOCTL
+                if (TrySetBrightnessLcd(target))
                 {
-                    m.WmiSetBrightness(1, (byte)clamped);
+                    continue;
+                }
+
+                // 2. Fallback: WMI ExecMethod_ with Timeout=0 (instant, no 1s lag)
+                try
+                {
+                    var locatorType = Type.GetTypeFromProgID("WbemScripting.SWbemLocator");
+                    if (locatorType is null) continue;
+                    dynamic? locator = Activator.CreateInstance(locatorType);
+                    if (locator is null) continue;
+                    dynamic services = locator.ConnectServer(".", @"root\wmi");
+                    dynamic methods = services.ExecQuery("SELECT * FROM WmiMonitorBrightnessMethods");
+                    foreach (dynamic m in methods)
+                    {
+                        dynamic methodObj = m.Methods_.Item("WmiSetBrightness");
+                        dynamic inParams = methodObj.InParameters.SpawnInstance_();
+                        inParams.Properties_.Item("Timeout").Value = 0;
+                        inParams.Properties_.Item("Brightness").Value = target;
+                        m.ExecMethod_("WmiSetBrightness", inParams);
+                    }
+                }
+                catch
+                {
+                    // Ignore when monitor does not support backlight control
                 }
             }
-            catch
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _brightnessWorkerRunning, 0);
+            if (Volatile.Read(ref _pendingBrightness) >= 0 &&
+                !_cts.IsCancellationRequested &&
+                Interlocked.CompareExchange(ref _brightnessWorkerRunning, 1, 0) == 0)
             {
-                // Ignore when monitor does not support WMI backlight control
+                _ = Task.Run(DrainBrightnessQueue);
             }
-        });
+        }
     }
 
     public bool GetMicrophoneEnabled()
@@ -419,6 +632,8 @@ public sealed class SystemControlService : IDisposable
             volume = GetVolume(),
             batteryPercent = batPct,
             batteryCharging = batCharging,
+            wifiEnabled = _lastWifiEnabled,
+            bluetoothEnabled = _lastBluetoothEnabled,
             micEnabled = GetMicrophoneEnabled(),
             darkMode = GetDarkMode()
         };
@@ -497,6 +712,8 @@ public sealed class SystemControlService : IDisposable
                 });
             }
 
+            _lastWifiEnabled = wifiEnabled;
+
             return (object)new
             {
                 wifiEnabled,
@@ -504,6 +721,401 @@ public sealed class SystemControlService : IDisposable
                 wifiNetworks = networks
             };
         });
+    }
+
+    public async Task SetWifiEnabledAsync(bool enabled)
+    {
+        try
+        {
+            var access = await Radio.RequestAccessAsync();
+            if (access != RadioAccessStatus.Allowed) return;
+            var radios = await Radio.GetRadiosAsync();
+            foreach (var r in radios)
+            {
+                if (r.Kind == RadioKind.WiFi)
+                {
+                    await r.SetStateAsync(enabled ? RadioState.On : RadioState.Off);
+                    _lastWifiEnabled = enabled;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore radio toggle errors
+        }
+    }
+
+    public async Task SetBluetoothEnabledAsync(bool enabled)
+    {
+        try
+        {
+            var access = await Radio.RequestAccessAsync();
+            if (access != RadioAccessStatus.Allowed) return;
+            var radios = await Radio.GetRadiosAsync();
+            foreach (var r in radios)
+            {
+                if (r.Kind == RadioKind.Bluetooth)
+                {
+                    await r.SetStateAsync(enabled ? RadioState.On : RadioState.Off);
+                    _lastBluetoothEnabled = enabled;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore radio toggle errors
+        }
+    }
+
+    public async Task SetAirplaneModeAsync(bool airplaneOn)
+    {
+        try
+        {
+            var access = await Radio.RequestAccessAsync();
+            if (access != RadioAccessStatus.Allowed) return;
+            var radios = await Radio.GetRadiosAsync();
+            var target = airplaneOn ? RadioState.Off : RadioState.On;
+            foreach (var r in radios)
+            {
+                if (r.Kind is RadioKind.WiFi or RadioKind.Bluetooth)
+                {
+                    try { await r.SetStateAsync(target); } catch { }
+                }
+            }
+            _lastWifiEnabled = !airplaneOn;
+            _lastBluetoothEnabled = !airplaneOn;
+        }
+        catch
+        {
+            // Ignore radio toggle errors
+        }
+    }
+
+    public async Task<object> ScanBluetoothDevicesAsync()
+    {
+        bool btEnabled = _lastBluetoothEnabled;
+        try
+        {
+            var radios = await Radio.GetRadiosAsync();
+            bool foundBt = false;
+            foreach (var r in radios)
+            {
+                if (r.Kind == RadioKind.Bluetooth)
+                {
+                    btEnabled = r.State == RadioState.On;
+                    foundBt = true;
+                    break;
+                }
+            }
+            if (!foundBt) btEnabled = false;
+            _lastBluetoothEnabled = btEnabled;
+        }
+        catch
+        {
+            // Keep cached radio state if query fails
+        }
+
+        const string PropBattery = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+        var batteryByContainer = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            var pnpDevices = await PnpObject.FindAllAsync(
+                PnpObjectType.Device,
+                new[] { "System.Devices.ContainerId", PropBattery });
+            foreach (var pnp in pnpDevices)
+            {
+                if (pnp.Properties.TryGetValue(PropBattery, out object? rawBat) && rawBat is not null &&
+                    pnp.Properties.TryGetValue("System.Devices.ContainerId", out object? rawCid) && rawCid is not null)
+                {
+                    int batVal = Convert.ToInt32(rawBat);
+                    string cid = rawCid.ToString() ?? string.Empty;
+                    if (batVal is >= 0 and <= 100 && !string.IsNullOrEmpty(cid))
+                    {
+                        batteryByContainer[cid] = batVal;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Battery PnP property is optional
+        }
+
+        string[] aepProps =
+        [
+            "System.Devices.Aep.IsConnected",
+            "System.Devices.Aep.DeviceAddress",
+            "System.Devices.Aep.Category",
+            "System.Devices.Aep.ContainerId",
+            PropBattery
+        ];
+
+        var byKey = new Dictionary<string, (string Id, string Name, bool Connected, string DeviceType, int? Battery)>(StringComparer.OrdinalIgnoreCase);
+
+        async Task CollectSelectorAsync(string selector)
+        {
+            try
+            {
+                var found = await DeviceInformation.FindAllAsync(selector, aepProps);
+                foreach (var d in found)
+                {
+                    if (string.IsNullOrWhiteSpace(d.Name)) continue;
+
+                    bool connected = btEnabled &&
+                        d.Properties.TryGetValue("System.Devices.Aep.IsConnected", out object? connObj) &&
+                        connObj is true;
+
+                    string addr = d.Properties.TryGetValue("System.Devices.Aep.DeviceAddress", out object? addrObj)
+                        ? (addrObj?.ToString() ?? string.Empty)
+                        : string.Empty;
+
+                    string catRaw = string.Empty;
+                    if (d.Properties.TryGetValue("System.Devices.Aep.Category", out object? catObj))
+                    {
+                        catRaw = catObj is string[] arr ? string.Join(",", arr) : (catObj?.ToString() ?? string.Empty);
+                    }
+                    string deviceType = MapBluetoothCategory(catRaw);
+
+                    int? battery = null;
+                    if (connected)
+                    {
+                        if (d.Properties.TryGetValue(PropBattery, out object? batObj) && batObj is not null)
+                        {
+                            int bv = Convert.ToInt32(batObj);
+                            if (bv is >= 0 and <= 100) battery = bv;
+                        }
+                        if (battery is null &&
+                            d.Properties.TryGetValue("System.Devices.Aep.ContainerId", out object? cidObj) &&
+                            cidObj is not null &&
+                            batteryByContainer.TryGetValue(cidObj.ToString() ?? string.Empty, out int pnpBat))
+                        {
+                            battery = pnpBat;
+                        }
+                    }
+
+                    string dedupeKey = !string.IsNullOrWhiteSpace(addr) ? addr : d.Name;
+                    if (byKey.TryGetValue(dedupeKey, out var existing))
+                    {
+                        // Prefer connected entry or one with battery / Classic Bluetooth ID
+                        bool preferNew = (connected && !existing.Connected) ||
+                                         (battery.HasValue && !existing.Battery.HasValue);
+                        if (preferNew)
+                        {
+                            byKey[dedupeKey] = (d.Id, d.Name.Trim(), connected, deviceType != "Bluetooth" ? deviceType : existing.DeviceType, battery ?? existing.Battery);
+                        }
+                    }
+                    else
+                    {
+                        byKey[dedupeKey] = (d.Id, d.Name.Trim(), connected, deviceType, battery);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore enumeration errors when BT stack is resetting
+            }
+        }
+
+        await CollectSelectorAsync(BluetoothDevice.GetDeviceSelectorFromPairingState(true));
+        await CollectSelectorAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
+
+        var devices = byKey.Values
+            .OrderByDescending(v => v.Connected)
+            .ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(v =>
+            {
+                if (v.Battery.HasValue)
+                {
+                    return (object)new
+                    {
+                        id = v.Id,
+                        name = v.Name,
+                        connected = v.Connected,
+                        deviceType = v.DeviceType,
+                        batteryPercent = v.Battery.Value
+                    };
+                }
+                return (object)new
+                {
+                    id = v.Id,
+                    name = v.Name,
+                    connected = v.Connected,
+                    deviceType = v.DeviceType
+                };
+            })
+            .ToList();
+
+        return new
+        {
+            bluetoothEnabled = btEnabled,
+            bluetoothScanStatus = "ready",
+            bluetoothDevices = devices
+        };
+    }
+
+    private static string MapBluetoothCategory(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Bluetooth";
+        if (raw.Contains("Headset", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("Headphone", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("Audio", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("Speaker", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Audio";
+        }
+        if (raw.Contains("Mouse", StringComparison.OrdinalIgnoreCase)) return "Mouse";
+        if (raw.Contains("Keyboard", StringComparison.OrdinalIgnoreCase)) return "Keyboard";
+        if (raw.Contains("Phone", StringComparison.OrdinalIgnoreCase)) return "Phone";
+        if (raw.Contains("Game", StringComparison.OrdinalIgnoreCase) ||
+            raw.Contains("Controller", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Controller";
+        }
+        return "Bluetooth";
+    }
+
+    public async Task ToggleBluetoothDeviceAsync(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return;
+        try
+        {
+            if (!_lastBluetoothEnabled)
+            {
+                await SetBluetoothEnabledAsync(true);
+                await Task.Delay(500);
+            }
+
+            if (deviceId.StartsWith("BluetoothLE#", StringComparison.OrdinalIgnoreCase))
+            {
+                using var ble = await BluetoothLEDevice.FromIdAsync(deviceId);
+                if (ble is null) return;
+                if (ble.ConnectionStatus == BluetoothConnectionStatus.Disconnected)
+                {
+                    _ = await ble.GetGattServicesAsync(BluetoothCacheMode.Uncached);
+                }
+                return;
+            }
+
+            using var classic = await BluetoothDevice.FromIdAsync(deviceId);
+            if (classic is null) return;
+
+            if (classic.ConnectionStatus == BluetoothConnectionStatus.Connected)
+            {
+                DisconnectClassicBluetoothDevice(classic.BluetoothAddress);
+                lock (_activeAudioConnections)
+                {
+                    foreach (var c in _activeAudioConnections)
+                    {
+                        try { c.Dispose(); } catch { }
+                    }
+                    _activeAudioConnections.Clear();
+                }
+            }
+            else
+            {
+                // Wake Classic RFCOMM link
+                try { _ = await classic.GetRfcommServicesAsync(BluetoothCacheMode.Uncached); } catch { }
+
+                // Also attempt AudioPlaybackConnection if this device exposes an A2DP audio endpoint
+                try
+                {
+                    var devInfo = await DeviceInformation.CreateFromIdAsync(deviceId, new[] { "System.Devices.Aep.ContainerId" });
+                    if (devInfo.Properties.TryGetValue("System.Devices.Aep.ContainerId", out object? cidObj) && cidObj is not null)
+                    {
+                        string targetCid = cidObj.ToString() ?? string.Empty;
+                        var audioInfos = await DeviceInformation.FindAllAsync(
+                            AudioPlaybackConnection.GetDeviceSelector(),
+                            new[] { "System.Devices.ContainerId" });
+                        foreach (var ai in audioInfos)
+                        {
+                            if (ai.Properties.TryGetValue("System.Devices.ContainerId", out object? acid) &&
+                                string.Equals(acid?.ToString(), targetCid, StringComparison.OrdinalIgnoreCase))
+                            {
+                                var conn = AudioPlaybackConnection.TryCreateFromId(ai.Id);
+                                if (conn is not null)
+                                {
+                                    await conn.StartAsync();
+                                    var openRes = await conn.OpenAsync();
+                                    if (openRes.Status == AudioPlaybackConnectionOpenResultStatus.Success)
+                                    {
+                                        lock (_activeAudioConnections)
+                                        {
+                                            _activeAudioConnections.Add(conn);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        conn.Dispose();
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Non-audio devices or offline headsets skip cleanly
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient BT connect/disconnect errors
+        }
+    }
+
+    private const uint IOCTL_BTH_DISCONNECT_DEVICE = 0x0041000C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BLUETOOTH_FIND_RADIO_PARAMS
+    {
+        public uint dwSize;
+    }
+
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    private static extern IntPtr BluetoothFindFirstRadio(ref BLUETOOTH_FIND_RADIO_PARAMS pbtfrp, out IntPtr phRadio);
+
+    [DllImport("BluetoothAPIs.dll", SetLastError = true)]
+    private static extern bool BluetoothFindRadioClose(IntPtr hFind);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(
+        IntPtr hDevice,
+        uint dwIoControlCode,
+        ref ulong lpInBuffer,
+        uint nInBufferSize,
+        IntPtr lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        IntPtr lpOverlapped);
+
+    private static void DisconnectClassicBluetoothDevice(ulong bluetoothAddress)
+    {
+        if (bluetoothAddress == 0) return;
+        var param = new BLUETOOTH_FIND_RADIO_PARAMS { dwSize = (uint)Marshal.SizeOf<BLUETOOTH_FIND_RADIO_PARAMS>() };
+        IntPtr hFind = BluetoothFindFirstRadio(ref param, out IntPtr hRadio);
+        if (hFind == IntPtr.Zero) return;
+        try
+        {
+            if (hRadio != IntPtr.Zero)
+            {
+                try
+                {
+                    ulong addr = bluetoothAddress;
+                    DeviceIoControl(hRadio, IOCTL_BTH_DISCONNECT_DEVICE, ref addr, sizeof(ulong), IntPtr.Zero, 0, out _, IntPtr.Zero);
+                }
+                finally
+                {
+                    CloseHandle(hRadio);
+                }
+            }
+        }
+        finally
+        {
+            BluetoothFindRadioClose(hFind);
+        }
     }
 
     public Task ConnectWifiAsync(string ssid)
@@ -762,6 +1374,22 @@ public sealed class SystemControlService : IDisposable
             try { tc.Dispose(); } catch { }
         }
         _thermalCounters.Clear();
+        lock (_lcdLock)
+        {
+            if (_lcdHandle != IntPtr.Zero && _lcdHandle != new IntPtr(-1))
+            {
+                CloseHandle(_lcdHandle);
+                _lcdHandle = IntPtr.Zero;
+            }
+        }
+        lock (_activeAudioConnections)
+        {
+            foreach (var c in _activeAudioConnections)
+            {
+                try { c.Dispose(); } catch { }
+            }
+            _activeAudioConnections.Clear();
+        }
         _cts.Dispose();
     }
 }

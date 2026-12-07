@@ -9,6 +9,8 @@ export type IslandTab =
   | 'time'
   | 'system';
 
+export type ControlSubPage = 'main' | 'wifi' | 'bluetooth' | 'ocr';
+
 export type PomodoroPhase = 'Pomodoro' | 'Short Break' | 'Long Break';
 
 export type DockTheme = 'frosted' | 'liquid' | 'pitch';
@@ -146,6 +148,30 @@ export interface StopwatchState {
   elapsedMs: number;
   isRunning: boolean;
   laps: number[];
+}
+
+export type AlarmSnoozeMinutes = 5 | 10 | 30;
+
+export interface AlarmItem {
+  id: string;
+  label: string;
+  hour: number; // 0..23
+  minute: number; // 0..59
+  days: number[]; // empty = one-time; subset of 0..6 (0 = Sun .. 6 = Sat)
+  snoozeMinutes: AlarmSnoozeMinutes;
+  enabled: boolean;
+  snoozedUntilMs?: number | null;
+  lastTriggeredKey?: string | null;
+}
+
+export interface RingingAlarmState {
+  alarmId: string;
+  label: string;
+  hour: number;
+  minute: number;
+  snoozeMinutes: AlarmSnoozeMinutes;
+  isSnoozedRing: boolean;
+  triggeredAtMs: number;
 }
 
 export interface SystemMetricsSnapshot {

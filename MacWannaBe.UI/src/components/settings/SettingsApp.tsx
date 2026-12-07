@@ -62,10 +62,18 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({ standalone = false, on
     triggerCursorLocatorDemo,
     pickScreenRecordFolder,
     openScreenRecordFolder,
+    sendTestNotification,
   } = useApp();
 
   const [section, setSection] = useState<SettingsSection>('general');
   const [taskbarSyncDone, setTaskbarSyncDone] = useState(false);
+  const [testNotifSent, setTestNotifSent] = useState(false);
+
+  const handleSendTestNotif = () => {
+    sendTestNotification();
+    setTestNotifSent(true);
+    window.setTimeout(() => setTestNotifSent(false), 1600);
+  };
 
   const handleCopyFromTaskbar = () => {
     copyPinnedFromWindowsTaskbar();
@@ -377,6 +385,24 @@ export const SettingsApp: React.FC<SettingsAppProps> = ({ standalone = false, on
                   disabled={!settings.islandNotificationsEnabled}
                   onChange={(v) => updateSettings({ islandSuppressWindowsToasts: v })}
                 />
+                <div className="flex items-center justify-between gap-4 py-3 border-t border-white/8">
+                  <div>
+                    <p className="text-[13px] font-medium text-white">
+                      Test Notification Preview
+                    </p>
+                    <p className="text-[11.5px] text-[#A8A8B3] mt-0.5">
+                      Trigger a dummy notification to inspect the top Dynamic Island pop-up banner and Home card immediately.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!settings.islandEnabled || !settings.islandNotificationsEnabled}
+                    onClick={handleSendTestNotif}
+                    className="px-3.5 py-1.5 rounded-[9px] bg-[#0066D6] hover:bg-[#0052AD] text-white text-[12px] font-semibold transition-colors shrink-0"
+                  >
+                    {testNotifSent ? 'Sent!' : 'Send Test'}
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-[14px] bg-[#141418] border border-white/10 p-4 space-y-4">
